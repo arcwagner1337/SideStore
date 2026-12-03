@@ -1,0 +1,70 @@
+# Fork-only build: SideStore with a minimuxer from any repo/ref, on a
+# GitHub-hosted macOS runner (upstream workflows use the self-hosted
+# `xcode-27` runner, which forks don't have). Manual start only.
+name: Fork build (custom minimuxer)
+
+on:
+  workflow_dispatch:
+    inputs:
+      minimuxer_repo:
+        description: "minimuxer git repo"
+        default: "https://github.com/arcwagner1337/minimuxer"
+      minimuxer_ref:
+        description: "minimuxer branch / tag / commit"
+        default: "fix/lockdown-heartbeat"
+      xcode_version:
+        description: "Xcode version for setup-xcode (e.g. 27.2, latest-stable)"
+        default: "latest-stable"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Use custom minimuxer
+        run: |
+          cd Dependencies/minimuxer
+          git fetch --depth 1 "${{ inputs.minimuxer_repo }}" "${{ inputs.minimuxer_ref }}"
+          git checkout --detach FETCH_HEAD
+          git log -1 --format='minimuxer at %h: %s'
+
+      - name: Show available Xcodes
+        run: ls -d /Applications/Xcode*.app || true
+
+      - uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: ${{ inputs.xcode_version }}
+
+      - run: brew install ldid xcbeautify
+
+      - name: Version
+        run: |
+          MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+          SHORT_COMMIT=$(git rev-parse --short HEAD)
+          MM=$(git -C Dependencies/minimuxer rev-parse --short HEAD)
+          V="${MARKETING_VERSION}-fork+${SHORT_COMMIT}.mm${MM}"
+          python3 scripts/ci/workflow.py set-marketing-version "$V"
+          echo "MARKETING_VERSION=$V" | tee -a "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          python3 scripts/ci/workflow.py build
+          mv SideStore.ipa "SideStore-${MARKETING_VERSION}.ipa"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: build/logs
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SideStore-${{ env.MARKETING_VERSION }}.ipa
+          path: SideStore-${{ env.MARKETING_VERSION }}.ipa
+          retention-days: 7
